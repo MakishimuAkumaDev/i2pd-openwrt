@@ -1,0 +1,36 @@
+#!/bin/sh
+
+CONFIG=/etc/config/i2pd
+
+[ -f "$CONFIG" ] || exit 0
+
+if grep -qE '^[[:space:]]*option[[:space:]]+[^[:space:]]*\.' "$CONFIG"; then
+	tmp="${CONFIG}.new"
+	awk '
+		$1 == "option" {
+			gsub(/\./, "_", $2)
+		}
+		{ print }
+	' "$CONFIG" > "$tmp"
+	chmod 600 "$tmp"
+	mv "$tmp" "$CONFIG"
+fi
+
+if ! uci -q get i2pd.main >/dev/null 2>&1; then
+	if uci -q get i2pd.@i2pd[0] >/dev/null 2>&1; then
+		uci -q rename i2pd.@i2pd[0]=main || true
+		uci -q commit i2pd || true
+	fi
+fi
+
+if [ -z "${IPKG_INSTROOT}" ]; then
+	if [ -x /etc/init.d/rpcd ]; then
+		/etc/init.d/rpcd restart >/dev/null 2>&1
+	fi
+
+	if [ -x /etc/init.d/i2pd ]; then
+		/etc/init.d/i2pd restart >/dev/null 2>&1 || true
+	fi
+fi
+
+exit 0
