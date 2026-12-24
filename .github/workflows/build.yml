@@ -4,9 +4,19 @@ on:
   schedule:
     - cron: "0 0 */2 * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "Rebuild and republish the current version"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
+
+concurrency:
+  group: i2pd-openwrt-release
+  cancel-in-progress: false
 
 env:
   OPENWRT_VERSION: "25.12.6"
@@ -24,14 +34,16 @@ jobs:
       hash: ${{ steps.check.outputs.hash }}
 
     steps:
-      - name: Mask system paths
+      - name: Mask host details
         shell: bash
         run: |
           set -euo pipefail
-          for value in "$HOME" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$(pwd)"; do
-            if [ -n "$value" ]; then
-              echo "::add-mask::$value"
-            fi
+          for value in "${HOME:-}" "${GITHUB_WORKSPACE:-}" "${RUNNER_WORKSPACE:-}" \
+              "${RUNNER_TEMP:-}" "$(uname -n)" "$(id -un)"; do
+            case "$value" in
+              /root|runner|github|docker|ubuntu|debian) continue ;;
+            esac
+            [ "${#value}" -lt 5 ] || echo "::add-mask::$value"
           done
 
       - name: Checkout
@@ -55,6 +67,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
 
@@ -118,6 +131,11 @@ jobs:
             exit 1
           fi
 
+          if [ "${FORCE:-}" = true ]; then
+            echo "Rebuild requested manually."
+            build=true
+          fi
+
           # Do not downgrade a Makefile that was manually advanced beyond upstream.
           if [ "$build" = "true" ]; then
             newest="$(printf '%s\n' "$current" "$version" | sort -V | tail -n 1)"
@@ -151,14 +169,16 @@ jobs:
     if: needs.check.outputs.build == 'true'
     runs-on: [self-hosted, Linux, X64]
     steps:
-      - name: Mask system paths
+      - name: Mask host details
         shell: bash
         run: |
           set -euo pipefail
-          for value in "$HOME" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$(pwd)"; do
-            if [ -n "$value" ]; then
-              echo "::add-mask::$value"
-            fi
+          for value in "${HOME:-}" "${GITHUB_WORKSPACE:-}" "${RUNNER_WORKSPACE:-}" \
+              "${RUNNER_TEMP:-}" "$(uname -n)" "$(id -un)"; do
+            case "$value" in
+              /root|runner|github|docker|ubuntu|debian) continue ;;
+            esac
+            [ "${#value}" -lt 5 ] || echo "::add-mask::$value"
           done
 
       - name: Checkout package feed
@@ -216,14 +236,16 @@ jobs:
       count: ${{ steps.arch.outputs.count }}
 
     steps:
-      - name: Mask system paths
+      - name: Mask host details
         shell: bash
         run: |
           set -euo pipefail
-          for value in "$HOME" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$(pwd)"; do
-            if [ -n "$value" ]; then
-              echo "::add-mask::$value"
-            fi
+          for value in "${HOME:-}" "${GITHUB_WORKSPACE:-}" "${RUNNER_WORKSPACE:-}" \
+              "${RUNNER_TEMP:-}" "$(uname -n)" "$(id -un)"; do
+            case "$value" in
+              /root|runner|github|docker|ubuntu|debian) continue ;;
+            esac
+            [ "${#value}" -lt 5 ] || echo "::add-mask::$value"
           done
 
       - name: Discover architectures
@@ -294,14 +316,16 @@ jobs:
         arch: ${{ fromJSON(needs.discover.outputs.matrix).arch }}
 
     steps:
-      - name: Mask system paths
+      - name: Mask host details
         shell: bash
         run: |
           set -euo pipefail
-          for value in "$HOME" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$(pwd)"; do
-            if [ -n "$value" ]; then
-              echo "::add-mask::$value"
-            fi
+          for value in "${HOME:-}" "${GITHUB_WORKSPACE:-}" "${RUNNER_WORKSPACE:-}" \
+              "${RUNNER_TEMP:-}" "$(uname -n)" "$(id -un)"; do
+            case "$value" in
+              /root|runner|github|docker|ubuntu|debian) continue ;;
+            esac
+            [ "${#value}" -lt 5 ] || echo "::add-mask::$value"
           done
 
       - name: Checkout updated package feed
@@ -344,21 +368,18 @@ jobs:
           chmod 600 "$private_key"
           openssl pkey -in "$private_key" -check -noout
           openssl pkey -in "$private_key" -pubout -out "$public_key"
+          rm -f "$private_key"
           chmod 644 "$public_key"
           test -s "$public_key"
 
       - name: Build i2pd
-        uses: openwrt/gh-action-sdk@main
+        shell: bash
         env:
-          ARCH: ${{ matrix.arch }}-${{ env.OPENWRT_VERSION }}
-          FEEDNAME: action
+          SDK_ARCH: ${{ matrix.arch }}
           PACKAGES: i2pd
-          INDEX: 1
           PRIVATE_KEY: ${{ secrets.APK_SIGNING_KEY }}
-          NO_REFRESH_CHECK: 1
-          NO_SHFMT_CHECK: 1
-          BUILD_LOG: 1
-          V: s
+          OUT_DIR: sdk-out
+        run: exec bash .github/scripts/sdk-build.sh
 
       - name: Collect APK and feed candidate
         shell: bash
@@ -369,7 +390,7 @@ jobs:
           release="$(sed -n 's/^PKG_RELEASE:=//p' i2pd/Makefile | head -n 1)"
           test -n "$release"
 
-          mapfile -t apks < <(find bin -type f -name "i2pd-${version}-*.apk" -print)
+          mapfile -t apks < <(find sdk-out/bin -type f -name "i2pd-${version}-*.apk" -print)
           if [ "${#apks[@]}" -ne 1 ]; then
             echo "ERROR: Expected exactly one i2pd APK for selector ${{ matrix.arch }}, found ${#apks[@]}."
             printf '%s\n' "${apks[@]:-}"
@@ -377,7 +398,7 @@ jobs:
           fi
           apk="${apks[0]}"
 
-          mapfile -t indexes < <(find bin -type f -path '*/action/packages.adb' -print)
+          mapfile -t indexes < <(find sdk-out/bin -type f -path '*/action/packages.adb' -print)
           if [ "${#indexes[@]}" -ne 1 ]; then
             echo "ERROR: Expected exactly one action/packages.adb, found ${#indexes[@]}."
             printf '%s\n' "${indexes[@]:-}"
@@ -388,13 +409,10 @@ jobs:
           pub="$RUNNER_TEMP/i2pd-apk-signing-key.pub.pem"
           test -s "$pub"
 
-          # Read the package architecture from the APK metadata, not from the SDK selector.
-          package_info="$(tar -xOf "$apk" .PKGINFO 2>/dev/null || true)"
-          actual_arch="$(awk -F ' = ' '$1 == "arch" { print $2; exit }' <<<"$package_info")"
-          if [ -z "$actual_arch" ]; then
-            echo "ERROR: Could not read the package architecture from $apk"
-            echo "APK metadata:"
-            printf '%s\n' "$package_info"
+          # bin/packages/<arch>/action/<file>.apk
+          actual_arch="$(basename "$(dirname "$(dirname "$apk")")")"
+          if [ "$actual_arch" != "${{ matrix.arch }}" ]; then
+            echo "ERROR: Built for $actual_arch instead of ${{ matrix.arch }}."
             exit 1
           fi
 
@@ -407,6 +425,8 @@ jobs:
           cp "$adb" "$candidate/packages.adb"
           cp "$pub" "$candidate/i2pd-feed.pub.pem"
           printf '%s\n' "$actual_arch" > "$candidate/actual-arch"
+          # packages.adb refers to the APK by its original file name.
+          basename "$apk" > "$candidate/apk-name"
           printf '%s\n' "${{ matrix.arch }}" > "$candidate/sdk-selector"
 
           test -s "artifacts/release/$output"
@@ -435,14 +455,16 @@ jobs:
     if: needs.check.outputs.build == 'true'
 
     steps:
-      - name: Mask system paths
+      - name: Mask host details
         shell: bash
         run: |
           set -euo pipefail
-          for value in "$HOME" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$(pwd)"; do
-            if [ -n "$value" ]; then
-              echo "::add-mask::$value"
-            fi
+          for value in "${HOME:-}" "${GITHUB_WORKSPACE:-}" "${RUNNER_WORKSPACE:-}" \
+              "${RUNNER_TEMP:-}" "$(uname -n)" "$(id -un)"; do
+            case "$value" in
+              /root|runner|github|docker|ubuntu|debian) continue ;;
+            esac
+            [ "${#value}" -lt 5 ] || echo "::add-mask::$value"
           done
 
       - name: Checkout
@@ -514,7 +536,7 @@ jobs:
             mkdir -p "artifacts/feed/${actual_arch}"
             cp "$candidate/packages.adb" "artifacts/feed/${actual_arch}/packages.adb"
             cp "$candidate/i2pd-feed.pub.pem" "artifacts/feed/${actual_arch}/i2pd-feed.pub.pem"
-            cp "$candidate/package.apk" "artifacts/feed/${actual_arch}/"
+            cp "$candidate/package.apk" "artifacts/feed/${actual_arch}/$(<"$candidate/apk-name")"
           done
 
           test "${#seen_arches[@]}" -gt 0
@@ -560,10 +582,11 @@ jobs:
           for actual_arch in $(find "${GITHUB_WORKSPACE}/artifacts/feed" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort); do
             source_dir="${GITHUB_WORKSPACE}/artifacts/feed/${actual_arch}"
             destination="$FEED_ROOT/$actual_arch"
+            rm -rf "$destination"
             mkdir -p "$destination"
             cp "$source_dir/packages.adb" "$destination/packages.adb"
             cp "$source_dir/i2pd-feed.pub.pem" "$destination/i2pd-feed.pub.pem"
-            cp "$source_dir"/*.apk "$destination/" 2>/dev/null || true
+            cp "$source_dir"/*.apk "$destination/"
           done
 
           touch .nojekyll
@@ -585,14 +608,16 @@ jobs:
     needs: check
     if: needs.check.outputs.build != 'true'
     steps:
-      - name: Mask system paths
+      - name: Mask host details
         shell: bash
         run: |
           set -euo pipefail
-          for value in "$HOME" "$GITHUB_WORKSPACE" "$RUNNER_TEMP" "$(pwd)"; do
-            if [ -n "$value" ]; then
-              echo "::add-mask::$value"
-            fi
+          for value in "${HOME:-}" "${GITHUB_WORKSPACE:-}" "${RUNNER_WORKSPACE:-}" \
+              "${RUNNER_TEMP:-}" "$(uname -n)" "$(id -un)"; do
+            case "$value" in
+              /root|runner|github|docker|ubuntu|debian) continue ;;
+            esac
+            [ "${#value}" -lt 5 ] || echo "::add-mask::$value"
           done
 
       - name: Show status
