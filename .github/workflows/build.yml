@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  OPENWRT_VERSION: "25.12.6"
+  OPENWRT_VERSION: "25.12.7"
   FEED_BRANCH: gh-pages
   FEED_ROOT: "25.12"
 
@@ -168,6 +168,8 @@ jobs:
     needs: check
     if: needs.check.outputs.build == 'true'
     runs-on: [self-hosted, Linux, X64]
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
     steps:
       - name: Mask host details
         shell: bash
@@ -240,6 +242,13 @@ jobs:
           git commit -m "Update i2pd to ${{ needs.check.outputs.version }}"
           git_retry push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
 
+      # All architectures are built from this very commit, even if the branch
+      # is changed or force-pushed while the workflow runs or is re-run.
+      - name: Record the commit to build
+        id: commit
+        shell: bash
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   discover:
     name: Discover OpenWrt architectures
     runs-on: [self-hosted, Linux, X64]
@@ -298,12 +307,21 @@ jobs:
 
           arches=()
           for arch in "${CANDIDATES[@]}"; do
-            if curl -fsSI --max-time 20 "${base}/${arch}/" >/dev/null 2>&1; then
-              arches+=("$arch")
-              echo "Available architecture: $arch"
-            else
-              echo "Skipping unavailable architecture: $arch"
-            fi
+            # Only a real 404 means "no such architecture". A network failure
+            # must stop the run, not publish a release without it.
+            status="$(curl -sSIL --retry 5 --retry-delay 2 --retry-all-errors \
+              --max-time 20 -o /dev/null -w '%{http_code}' "${base}/${arch}/")" || status=000
+            case "$status" in
+              200)
+                arches+=("$arch")
+                echo "Available architecture: $arch"
+                ;;
+              404) echo "Skipping unavailable architecture: $arch" ;;
+              *)
+                echo "::error::Cannot check architecture ${arch} (HTTP ${status})."
+                exit 1
+                ;;
+            esac
           done
 
           if [ "${#arches[@]}" -eq 0 ]; then
@@ -345,7 +363,7 @@ jobs:
       - name: Checkout updated package feed
         uses: actions/checkout@v7
         with:
-          ref: ${{ github.ref_name }}
+          ref: ${{ needs.update-makefile.outputs.sha }}
           fetch-depth: 1
 
       - name: Verify package files
