@@ -214,6 +214,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+
+          # GitHub sometimes drops HTTP/2 transfers: use HTTP/1.1 and retry.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.version GIT_CONFIG_VALUE_0=HTTP/1.1
+          git_retry() {
+            local attempt rc
+            for attempt in 1 2 3 4 5; do
+              rc=0
+              git "$@" || rc=$?
+              # 2: "git ls-remote --exit-code" found no such branch.
+              case "$rc" in 0 | 2) return "$rc" ;; esac
+              [ "$attempt" = 5 ] || { echo "git $1 failed, retrying..."; sleep $((attempt * 5)); }
+            done
+            return "$rc"
+          }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
@@ -224,7 +238,7 @@ jobs:
 
           git add i2pd/Makefile
           git commit -m "Update i2pd to ${{ needs.check.outputs.version }}"
-          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
+          git_retry push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:${GITHUB_REF_NAME}"
 
   discover:
     name: Discover OpenWrt architectures
@@ -568,10 +582,24 @@ jobs:
         run: |
           set -euo pipefail
 
+          # GitHub sometimes drops HTTP/2 transfers: use HTTP/1.1 and retry.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.version GIT_CONFIG_VALUE_0=HTTP/1.1
+          git_retry() {
+            local attempt rc
+            for attempt in 1 2 3 4 5; do
+              rc=0
+              git "$@" || rc=$?
+              # 2: "git ls-remote --exit-code" found no such branch.
+              case "$rc" in 0 | 2) return "$rc" ;; esac
+              [ "$attempt" = 5 ] || { echo "git $1 failed, retrying..."; sleep $((attempt * 5)); }
+            done
+            return "$rc"
+          }
+
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
 
-          git clone --depth 1 \
+          git_retry clone --depth 1 \
             --branch "$FEED_BRANCH" \
             "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
             "$work/repo"
@@ -600,7 +628,7 @@ jobs:
           fi
 
           git commit -m "Update i2pd ${{ needs.check.outputs.version }} feeds"
-          git push origin "$FEED_BRANCH"
+          git_retry push origin "$FEED_BRANCH"
 
   skip:
     name: No new stable release
