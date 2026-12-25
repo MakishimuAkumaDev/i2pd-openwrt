@@ -607,8 +607,7 @@ jobs:
             for attempt in 1 2 3 4 5; do
               rc=0
               git "$@" || rc=$?
-              # 2: "git ls-remote --exit-code" found no such branch.
-              case "$rc" in 0 | 2) return "$rc" ;; esac
+              [ "$rc" != 0 ] || return 0
               [ "$attempt" = 5 ] || { echo "git $1 failed, retrying..."; sleep $((attempt * 5)); }
             done
             return "$rc"
@@ -617,10 +616,13 @@ jobs:
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
 
-          git_retry clone --depth 1 \
-            --branch "$FEED_BRANCH" \
-            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
-            "$work/repo"
+          # The branch is rebuilt as a single commit on every release, so it holds
+          # only the current packages. Every run builds all architectures, and
+          # older versions stay in GitHub Releases. Only FEED_BRANCH is replaced.
+          git init -q "$work/repo"
+          git -C "$work/repo" checkout -q --orphan "$FEED_BRANCH"
+          git -C "$work/repo" remote add origin \
+            "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
 
           cd "$work/repo"
           mkdir -p "$FEED_ROOT"
@@ -640,13 +642,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add "$FEED_ROOT" .nojekyll
 
-          if git diff --cached --quiet; then
-            echo "No feed changes."
-            exit 0
-          fi
-
-          git commit -m "Update i2pd ${{ needs.check.outputs.version }} feeds"
-          git_retry push origin "$FEED_BRANCH"
+          git commit -q -m "Update i2pd ${{ needs.check.outputs.version }} feeds"
+          git_retry push --force origin "HEAD:refs/heads/${FEED_BRANCH}"
 
   skip:
     name: No new stable release
